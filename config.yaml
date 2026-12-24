@@ -1,0 +1,83 @@
+# Paths can be overridden by environment variables or secrets/heise.env.
+download_root: ./downloads
+log_dir: ./logs
+state_dir: ./state
+
+min_pdf_bytes: 200000
+pause_between_downloads_sec: 3
+max_tries: 3
+request_timeout_sec: 90
+max_wait_cycles: 10
+
+# Ablage-Modul: local | sftp | ftp | smb
+storage:
+  backend: local
+  local:
+    root: ./downloads
+  sftp:
+    host: nas.local
+    port: 22
+    username: heise
+    remote_root: /volume1/Zeitschriften/Heise
+  ftp:
+    host: nas.local
+    port: 21
+    username: heise
+    remote_root: /Zeitschriften/Heise
+    tls: false
+  smb:
+    host: nas.local
+    share: Zeitschriften
+    username: heise
+    remote_root: Heise
+
+# Notify-Module: homeassistant | webhook | smtp | log
+notify:
+  backends:
+    - log
+    - homeassistant
+  homeassistant: {}
+  webhook: {}
+  smtp:
+    host: smtp.example.com
+    port: 587
+    username: ""
+    mail_from: heise-dl@example.com
+    mail_to: oli@example.com
+    tls: true
+
+# Alle Heise-Select-Produkte mit Heftarchiv und PDF-Download.
+# Der Abruf gelingt nur für Titel mit Abo- oder Kaufzugang.
+magazines:
+  - slug: ct
+    name: "c't"
+    start_year: 1990
+  - slug: tr
+    name: "MIT Technology Review"
+    start_year: 2003
+  - slug: ix
+    name: "iX"
+    start_year: 1994
+  - slug: ct-foto
+    name: "c't Fotografie"
+    start_year: 2010
+  - slug: mac-and-i
+    name: "Mac & i"
+    start_year: 2011
+  - slug: make
+    name: "Make"
+    start_year: 2012
+  - slug: ct-wissen
+    name: "c't Special"
+    start_year: 2002
+    aliases:
+      - ct-special
+  - slug: ix-special
+    name: "iX special"
+    start_year: 2010
+  - slug: heise-online-sonderhefte
+    name: "heise online Special"
+    start_year: 2021
+  - slug: wissen
+    name: "Wissen"
+    start_year: 2015

@@ -1,0 +1,25 @@
+# Secrets
+secrets/heise.env
+secrets/*.env
+*.env
+!secrets/heise.env.example
+
+# Runtime data
+downloads/
+logs/
+state/
+*.lock
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

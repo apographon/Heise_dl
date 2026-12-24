@@ -1,0 +1,17 @@
+services:
+  heise-dl:
+    build: .
+    image: heise-dl:local
+    container_name: heise-dl
+    env_file:
+      - secrets/heise.env
+    environment:
+      DOWNLOAD_ROOT: /downloads
+      LOG_DIR: /logs
+      STATE_DIR: /state
+    volumes:
+      - ${DOWNLOAD_ROOT:-./downloads}:/downloads
+      - ${LOG_DIR:-./logs}:/logs
+      - ${STATE_DIR:-./state}:/state
+      - ./secrets/heise.env:/app/secrets/heise.env:ro
+    restart: "no"
