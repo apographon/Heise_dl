@@ -82,12 +82,14 @@ def store_pending(
     store: Store,
     catalog: Catalog,
     logger: logging.Logger,
+    magazines=None,
 ) -> tuple[list[str], list[str], int]:
     stored: list[str] = []
     failed: list[str] = []
     skipped = 0
+    lookup = magazines if magazines is not None else settings.magazines
     for entry in catalog.pending_store(settings.storage_backend):
-        issue = _issue_from_entry(entry, settings.magazines)
+        issue = _issue_from_entry(entry, lookup)
         if issue is None:
             failed.append(f"{entry.title}: Zeitschrift {entry.slug} ist nicht konfiguriert.")
             continue

@@ -8,12 +8,13 @@ from typing import Iterable
 import requests
 
 from .archive import Issue, assign_filenames, parse_issues, parse_years
-from .catalog import Catalog
+from .catalog import Catalog, issue_key
 from .config import Magazine, Settings
 from .download import DownloadError, download_issue
 from .login import LoginError, build_session, login
 from .notify import write_last_run
 from .notifiers import NotifyError, create_notifiers, send_all
+from .purchases import list_purchased_issues
 from .storage import issue_relpath
 from .stores import StoreError, create_store
 from .stores.local import LocalStore
@@ -173,7 +174,7 @@ def run(
         do_store = not download_only
 
         if dry_run:
-            logger.info("Probelauf ohne Anmeldung und ohne PDF-Download.")
+            logger.info("Probelauf ohne PDF-Download.")
         elif do_download:
             login(
                 session,
@@ -183,35 +184,78 @@ def run(
                 logger,
             )
 
+        seen_keys: set[str] = set()
+        extra_magazines: list[Magazine] = []
+
+        def _remember(issue: Issue) -> None:
+            seen_keys.add(issue_key(issue))
+            if not any(item.matches_slug(issue.magazine.slug) for item in settings.magazines):
+                if not any(item.slug == issue.magazine.slug for item in extra_magazines):
+                    extra_magazines.append(issue.magazine)
+
+        def _download_issues(issues: list[Issue], label: str) -> None:
+            nonlocal skipped
+            for issue in issues:
+                _remember(issue)
+                if dry_run:
+                    logger.info(
+                        "[DRY] %s %s -> %s",
+                        label,
+                        issue.title,
+                        cache.describe(issue_relpath(issue)),
+                    )
+                    continue
+                if not catalog.needs_download(issue, cache, settings.min_pdf_bytes):
+                    skipped += 1
+                    logger.info("[SKIP] %s", cache.describe(issue_relpath(issue)))
+                    continue
+                try:
+                    result = download_issue(
+                        session, issue, settings, cache, catalog, logger
+                    )
+                    if result == "downloaded":
+                        downloaded.append(issue.title)
+                    else:
+                        skipped += 1
+                    time.sleep(settings.pause_between_downloads_sec)
+                except (DownloadError, requests.RequestException, OSError) as exc:
+                    failed.append(f"{issue.title}: {exc}")
+                    logger.error("%s", failed[-1])
+
         if do_download:
             for magazine in selected:
                 issues = list_issues(session, magazine, settings, logger, year=year)
-                if dry_run:
-                    for issue in issues:
-                        logger.info(
-                            "[DRY] %s -> %s",
-                            issue.title,
-                            cache.describe(issue_relpath(issue)),
-                        )
-                    continue
+                _download_issues(issues, magazine.name)
 
-                for issue in issues:
-                    if not catalog.needs_download(issue, cache, settings.min_pdf_bytes):
-                        skipped += 1
-                        logger.info("[SKIP] %s", cache.describe(issue_relpath(issue)))
+            if dry_run and settings.username and settings.password:
+                try:
+                    login(
+                        session,
+                        settings.username,
+                        settings.password,
+                        settings.request_timeout_sec,
+                        logger,
+                    )
+                except LoginError as exc:
+                    logger.warning("Digitalkäufe ohne Login nicht prüfbar: %s", exc)
+            if (not dry_run) or (settings.username and settings.password):
+                purchases = list_purchased_issues(
+                    session, settings, logger, settings.magazines
+                )
+                wanted_slugs = {slug for magazine in selected for slug in magazine.slugs}
+                filtered: list[Issue] = []
+                for issue in purchases:
+                    if magazines and issue.archive_slug not in wanted_slugs and issue.magazine.slug not in wanted_slugs:
                         continue
-                    try:
-                        result = download_issue(
-                            session, issue, settings, cache, catalog, logger
-                        )
-                        if result == "downloaded":
-                            downloaded.append(issue.title)
-                        else:
-                            skipped += 1
-                        time.sleep(settings.pause_between_downloads_sec)
-                    except (DownloadError, requests.RequestException, OSError) as exc:
-                        failed.append(f"{issue.title}: {exc}")
-                        logger.error("%s", failed[-1])
+                    if year is not None and issue.year != year:
+                        continue
+                    if issue_key(issue) in seen_keys:
+                        logger.info("[PURCHASE-SKIP] %s bereits im Archivlauf", issue.title)
+                        continue
+                    filtered.append(issue)
+                if filtered:
+                    logger.info("%s zusätzliche Digitalkäufe", len(filtered))
+                _download_issues(filtered, "Kauf")
 
         if dry_run:
             logger.info("Probelauf beendet.")
@@ -225,7 +269,12 @@ def run(
                 settings.download_root,
             )
             stored, store_failed, store_skipped = store_pending(
-                settings, cache, store, catalog, logger
+                settings,
+                cache,
+                store,
+                catalog,
+                logger,
+                magazines=tuple(settings.magazines) + tuple(extra_magazines),
             )
             failed.extend(store_failed)
             skipped += store_skipped

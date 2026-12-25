@@ -30,6 +30,7 @@ class Issue:
     title: str
     archive_slug: str = ""
     filename: str = ""
+    download_url_override: str = ""
 
     def __post_init__(self) -> None:
         if not self.archive_slug:
@@ -37,6 +38,8 @@ class Issue:
 
     @property
     def download_url(self) -> str:
+        if self.download_url_override:
+            return self.download_url_override
         return (
             f"https://www.heise.de/select/{self.archive_slug}"
             f"/archiv/{self.year}/{self.issue}/download"

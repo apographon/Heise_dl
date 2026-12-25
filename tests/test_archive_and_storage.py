@@ -12,6 +12,9 @@ from heise_dl.archive import assign_filenames, parse_issues, parse_years
 from heise_dl.catalog import Catalog, issue_key
 from heise_dl.config import Magazine, load_settings
 from heise_dl.notifiers import create_notifiers
+from heise_dl.overview import OverviewIssue, render_overview_html
+from heise_dl.purchases import parse_select_purchases, parse_shop_orders
+from heise_dl.archive import Issue
 from heise_dl.storage import issue_filename, issue_relpath
 from heise_dl.stores import create_store
 from heise_dl.stores.local import LocalStore
@@ -174,6 +177,52 @@ class ConfigTests(unittest.TestCase):
         special = next(item for item in settings.magazines if item.slug == "ct-wissen")
         self.assertEqual(special.aliases, ("ct-special",))
         self.assertEqual(special.start_year, 2002)
+
+
+class PurchaseParserTests(unittest.TestCase):
+    def test_shop_orders_keep_pdf_and_ignore_print_and_abo(self) -> None:
+        html = (FIXTURES / "shop-orders.html").read_text(encoding="utf-8")
+        issues = parse_shop_orders(html, (CT,))
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0].title, "c't 06/2021")
+        self.assertEqual(issues[0].archive_slug, "ct")
+        self.assertEqual(issues[0].year, 2021)
+        self.assertEqual(issues[0].issue, 6)
+        self.assertEqual(
+            issues[0].download_url,
+            "https://www.heise.de/select/ct/archiv/2021/6/download",
+        )
+
+    def test_select_purchases_read_download_button(self) -> None:
+        html = (FIXTURES / "select-purchases.html").read_text(encoding="utf-8")
+        issues = parse_select_purchases(html, (CT,))
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0].title, "c't 6/2021")
+        self.assertEqual(issue_key(issues[0]), "ct/2021/6")
+
+
+class OverviewHtmlTests(unittest.TestCase):
+    def test_tree_contains_status_badges(self) -> None:
+        issue = Issue(magazine=CT, year=2026, issue=26, title="c't 26/2026")
+        html = render_overview_html(
+            [
+                OverviewIssue(
+                    issue=issue,
+                    downloadable=True,
+                    downloaded=True,
+                    stored=False,
+                    purchased=False,
+                    path="c't/2026/c't 2026-26.pdf",
+                )
+            ],
+            generated_at="2026-12-24 15:00 UTC",
+        )
+        self.assertIn("<details class='mag' open>", html)
+        self.assertIn("c&#x27;t 26/2026", html)
+        self.assertIn("downloadbar", html)
+        self.assertIn("heruntergeladen", html)
+        self.assertIn("nicht hochgeladen", html)
+        self.assertIn("<span class='badges'>", html)
 
 
 class NotifyFactoryTests(unittest.TestCase):
