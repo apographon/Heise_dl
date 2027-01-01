@@ -10,6 +10,7 @@ import requests
 from .archive import Issue
 from .catalog import Catalog
 from .config import Settings
+from .http import HttpError, curl_get
 from .storage import is_valid_pdf_bytes, issue_relpath
 from .stores.local import LocalStore
 
@@ -34,13 +35,15 @@ def fetch_pdf(
 ) -> bytes:
     wait_cycles = 0
     while wait_cycles <= settings.max_wait_cycles:
-        response = session.get(
+        response = curl_get(
+            session,
             issue.download_url,
-            timeout=settings.request_timeout_sec,
-            allow_redirects=True,
+            settings.request_timeout_sec,
+            max_time_sec=settings.request_timeout_sec + 90,
         )
-        final_url = response.url
-        wait_match = WAIT_RE.search(final_url) or WAIT_RE.search(response.headers.get("Location", ""))
+        wait_match = WAIT_RE.search(response.url) or WAIT_RE.search(
+            response.headers.get("location", "")
+        )
         if wait_match:
             wait_cycles += 1
             wait_seconds = int(wait_match.group(1)) + 10
@@ -58,9 +61,12 @@ def fetch_pdf(
             raise DownloadError(
                 f"Keine Berechtigung für {issue.title} (HTTP {response.status_code})."
             )
-        response.raise_for_status()
+        if response.status_code >= 400:
+            raise DownloadError(
+                f"{issue.title} fehlgeschlagen (HTTP {response.status_code})."
+            )
 
-        if _looks_like_login(final_url):
+        if _looks_like_login(response.url):
             raise DownloadError(f"Download von {issue.title} leitete zur Anmeldung um.")
 
         content = response.content
@@ -100,8 +106,10 @@ def download_issue(
             catalog.mark_downloaded(issue, len(content))
             logger.info("[OK] %s (%s MB)", target, len(content) // 1024 // 1024)
             return "downloaded"
-        except (requests.RequestException, DownloadError, OSError) as exc:
+        except (requests.RequestException, DownloadError, HttpError, OSError, TimeoutError) as exc:
             last_error = exc
+            if isinstance(exc, DownloadError) and "Keine Berechtigung" in str(exc):
+                break
             logger.warning("[RETRY] %s: %s", issue.title, exc)
             if attempt < settings.max_tries:
                 time.sleep(max(settings.pause_between_downloads_sec, 5) * attempt)

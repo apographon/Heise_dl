@@ -136,9 +136,9 @@ def parse_select_purchases(page_html: str, magazines: tuple[Magazine, ...]) -> l
 
 
 def _get_html(session: requests.Session, url: str, timeout: int) -> str:
-    response = session.get(url, timeout=timeout)
-    response.raise_for_status()
-    return response.text
+    from .http import curl_get_html
+
+    return curl_get_html(session, url, timeout)
 
 
 def list_shop_order_pages(session: requests.Session, timeout: int) -> list[str]:

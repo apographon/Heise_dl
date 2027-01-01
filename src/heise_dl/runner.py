@@ -11,9 +11,11 @@ from .archive import Issue, assign_filenames, parse_issues, parse_years
 from .catalog import Catalog, issue_key
 from .config import Magazine, Settings
 from .download import DownloadError, download_issue
+from .http import HttpError, curl_get_html
 from .login import LoginError, build_session, login
 from .notify import write_last_run
 from .notifiers import NotifyError, create_notifiers, send_all
+from .overview import AccessCache, parse_year_notices
 from .purchases import list_purchased_issues
 from .storage import issue_relpath
 from .stores import StoreError, create_store
@@ -43,9 +45,15 @@ def setup_logger(log_dir, verbose: bool) -> logging.Logger:
 
 
 def _get_html(session: requests.Session, url: str, timeout: int) -> str:
-    response = session.get(url, timeout=timeout)
-    response.raise_for_status()
-    return response.text
+    last_error: Exception | None = None
+    for attempt in range(1, 4):
+        try:
+            return curl_get_html(session, url, timeout)
+        except (HttpError, TimeoutError, OSError) as exc:
+            last_error = exc
+            if attempt < 3:
+                time.sleep(5 * attempt)
+    raise HttpError(f"{url} fehlgeschlagen: {last_error}")
 
 
 def list_issues(
@@ -54,7 +62,7 @@ def list_issues(
     settings: Settings,
     logger: logging.Logger,
     year: int | None = None,
-) -> list[Issue]:
+) -> tuple[list[Issue], set[tuple[str, int, int]]]:
     overview = _get_html(
         session,
         ARCHIVE_URL.format(slug=magazine.slug),
@@ -69,6 +77,7 @@ def list_issues(
         years = [item for item in years if item >= magazine.start_year]
 
     issues: list[Issue] = []
+    blocked: set[tuple[str, int, int]] = set()
     for item_year in years:
         page = _get_html(
             session,
@@ -76,11 +85,12 @@ def list_issues(
             settings.request_timeout_sec,
         )
         year_issues = parse_issues(page, magazine, item_year)
+        blocked.update(parse_year_notices(page, magazine, item_year))
         logger.info("%s %s: %s Hefte gefunden", magazine.name, item_year, len(year_issues))
         issues.extend(year_issues)
     issues = assign_filenames(issues)
     issues.sort(key=lambda item: (item.year, item.issue, item.archive_slug))
-    return issues
+    return issues, blocked
 
 
 def _select_magazines(settings: Settings, slugs: Iterable[str] | None) -> tuple[Magazine, ...]:
@@ -158,6 +168,7 @@ def run(
     )
     cache = LocalStore(settings.download_root)
     catalog = Catalog(settings.state_dir / "catalog.json")
+    access = AccessCache(settings.state_dir / "access.json")
 
     downloaded: list[str] = []
     stored: list[str] = []
@@ -186,6 +197,8 @@ def run(
 
         seen_keys: set[str] = set()
         extra_magazines: list[Magazine] = []
+        purchases: list[Issue] = []
+        purchased_keys: set[str] = set()
 
         def _remember(issue: Issue) -> None:
             seen_keys.add(issue_key(issue))
@@ -193,21 +206,42 @@ def run(
                 if not any(item.slug == issue.magazine.slug for item in extra_magazines):
                     extra_magazines.append(issue.magazine)
 
-        def _download_issues(issues: list[Issue], label: str) -> None:
+        def _unavailable(issue: Issue, blocked: set[tuple[str, int, int]]) -> bool:
+            key = issue_key(issue)
+            if key in purchased_keys:
+                return False
+            if (issue.archive_slug, issue.year, issue.issue) in blocked:
+                return True
+            return access.get(key) is False
+
+        def _download_issues(
+            issues: list[Issue],
+            label: str,
+            blocked: set[tuple[str, int, int]] | None = None,
+        ) -> None:
             nonlocal skipped
+            blocked = blocked or set()
             for issue in issues:
                 _remember(issue)
+                key = issue_key(issue)
                 if dry_run:
+                    status = "nicht downloadbar" if _unavailable(issue, blocked) else "downloadbar/prüfen"
                     logger.info(
-                        "[DRY] %s %s -> %s",
+                        "[DRY] %s %s -> %s (%s)",
                         label,
                         issue.title,
                         cache.describe(issue_relpath(issue)),
+                        status,
                     )
                     continue
                 if not catalog.needs_download(issue, cache, settings.min_pdf_bytes):
                     skipped += 1
                     logger.info("[SKIP] %s", cache.describe(issue_relpath(issue)))
+                    continue
+                if _unavailable(issue, blocked):
+                    skipped += 1
+                    access.set(key, False)
+                    logger.info("[SKIP] %s nicht downloadbar", issue.title)
                     continue
                 try:
                     result = download_issue(
@@ -215,18 +249,22 @@ def run(
                     )
                     if result == "downloaded":
                         downloaded.append(issue.title)
+                        access.set(key, True)
                     else:
                         skipped += 1
                     time.sleep(settings.pause_between_downloads_sec)
                 except (DownloadError, requests.RequestException, OSError) as exc:
-                    failed.append(f"{issue.title}: {exc}")
-                    logger.error("%s", failed[-1])
+                    if "Keine Berechtigung" in str(exc):
+                        skipped += 1
+                        access.set(key, False)
+                        logger.info("[SKIP] %s nicht downloadbar: %s", issue.title, exc)
+                    else:
+                        failed.append(f"{issue.title}: {exc}")
+                        logger.error("%s", failed[-1])
+                if len(access.entries) % 25 == 0:
+                    access.save()
 
         if do_download:
-            for magazine in selected:
-                issues = list_issues(session, magazine, settings, logger, year=year)
-                _download_issues(issues, magazine.name)
-
             if dry_run and settings.username and settings.password:
                 try:
                     login(
@@ -242,6 +280,13 @@ def run(
                 purchases = list_purchased_issues(
                     session, settings, logger, settings.magazines
                 )
+                purchased_keys = {issue_key(issue) for issue in purchases}
+
+            for magazine in selected:
+                issues, blocked = list_issues(session, magazine, settings, logger, year=year)
+                _download_issues(issues, magazine.name, blocked)
+
+            if purchases:
                 wanted_slugs = {slug for magazine in selected for slug in magazine.slugs}
                 filtered: list[Issue] = []
                 for issue in purchases:
@@ -299,7 +344,16 @@ def run(
             return 1
         return 0
 
-    except (LoginError, ValueError, StoreError, NotifyError, TransferError, requests.RequestException) as exc:
+    except (
+        LoginError,
+        ValueError,
+        StoreError,
+        NotifyError,
+        TransferError,
+        HttpError,
+        requests.RequestException,
+        TimeoutError,
+    ) as exc:
         logger.error("%s", exc)
         payload = {
             "status": "error",
@@ -316,6 +370,7 @@ def run(
         send_all(notifiers, payload)
         return 1
     finally:
+        access.save()
         cache.close()
         if store is not None:
             store.close()

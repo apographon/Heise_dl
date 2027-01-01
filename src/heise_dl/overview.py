@@ -36,9 +36,19 @@ class OverviewIssue:
 
 
 def _get_html(session: requests.Session, url: str, timeout: int) -> str:
-    response = session.get(url, timeout=timeout)
-    response.raise_for_status()
-    return response.text
+    import time
+
+    from .http import HttpError, curl_get_html
+
+    last_error: Exception | None = None
+    for attempt in range(1, 4):
+        try:
+            return curl_get_html(session, url, timeout)
+        except (HttpError, TimeoutError, OSError) as exc:
+            last_error = exc
+            if attempt < 3:
+                time.sleep(5 * attempt)
+    raise HttpError(f"{url} fehlgeschlagen: {last_error}")
 
 
 def parse_year_notices(page_html: str, magazine: Magazine, year: int) -> set[tuple[str, int, int]]:
@@ -243,7 +253,7 @@ def _fill_access(
         try:
             page = _get_html(session, issue.page_url, settings.request_timeout_sec)
             return issue_key(issue), page_is_downloadable(page)
-        except requests.RequestException as exc:
+        except (requests.RequestException, TimeoutError, OSError) as exc:
             logger.warning("Zugriff für %s unbekannt: %s", issue.title, exc)
             return issue_key(issue), None
 

@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import logging
+import signal
+import socket
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import requests
+import urllib3.util.connection as urllib3_connection
 
 
 LOGIN_PAGE = "https://www.heise.de/sso/login?forward=%2Fselect"
@@ -20,12 +25,32 @@ class LoginError(RuntimeError):
     pass
 
 
+@contextmanager
+def hard_timeout(seconds: int) -> Iterator[None]:
+    if seconds <= 0:
+        yield
+        return
+
+    def _raise(_signum: int, _frame: object) -> None:
+        raise TimeoutError(f"Harte Zeitüberschreitung nach {seconds}s")
+
+    previous = signal.signal(signal.SIGALRM, _raise)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def build_session() -> requests.Session:
+    urllib3_connection.allowed_gai_family = lambda: socket.AF_INET
     session = requests.Session()
     session.headers.update(
         {
             "User-Agent": USER_AGENT,
             "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
+            "Connection": "close",
         }
     )
     return session
