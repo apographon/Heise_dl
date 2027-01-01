@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Iterable
 
 import requests
@@ -15,7 +16,7 @@ from .http import HttpError, curl_get_html
 from .login import LoginError, build_session, login
 from .notify import write_last_run
 from .notifiers import NotifyError, create_notifiers, send_all
-from .overview import AccessCache, parse_year_notices
+from .overview import AccessCache, page_is_downloadable, parse_year_notices
 from .purchases import list_purchased_issues
 from .storage import issue_relpath
 from .stores import StoreError, create_store
@@ -25,12 +26,28 @@ from .transfer import TransferError, store_pending
 
 ARCHIVE_URL = "https://www.heise.de/select/{slug}/archiv"
 YEAR_URL = "https://www.heise.de/select/{slug}/archiv/{year}"
+RUN_LOG_KEEP = 10
+RUN_LOG_GLOB = "heise_dl-*.log"
+
+
+def prune_run_logs(log_dir, keep: int = RUN_LOG_KEEP) -> list:
+    log_dir = Path(log_dir)
+    logs = sorted(path for path in log_dir.glob(RUN_LOG_GLOB) if path.is_file())
+    removed = []
+    extra = logs[:-keep] if keep > 0 and len(logs) > keep else []
+    for path in extra:
+        path.unlink(missing_ok=True)
+        removed.append(path)
+    return removed
 
 
 def setup_logger(log_dir, verbose: bool) -> logging.Logger:
+    log_dir = Path(log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("heise_dl")
     logger.setLevel(logging.DEBUG if verbose else logging.INFO)
+    for handler in list(logger.handlers):
+        handler.close()
     logger.handlers.clear()
 
     formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
@@ -38,9 +55,13 @@ def setup_logger(log_dir, verbose: bool) -> logging.Logger:
     stream.setFormatter(formatter)
     logger.addHandler(stream)
 
-    file_handler = logging.FileHandler(log_dir / "heise_dl.log", encoding="utf-8")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    log_path = log_dir / f"heise_dl-{stamp}.log"
+    file_handler = logging.FileHandler(log_path, encoding="utf-8")
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
+    prune_run_logs(log_dir)
+    logger.info("Lauf-Log: %s", log_path)
     return logger
 
 
@@ -206,13 +227,30 @@ def run(
                 if not any(item.slug == issue.magazine.slug for item in extra_magazines):
                     extra_magazines.append(issue.magazine)
 
+        def _probe_downloadable(issue: Issue) -> bool:
+            page = _get_html(session, issue.page_url, settings.request_timeout_sec)
+            available = page_is_downloadable(page)
+            access.set(issue_key(issue), available)
+            return available
+
         def _unavailable(issue: Issue, blocked: set[tuple[str, int, int]]) -> bool:
             key = issue_key(issue)
             if key in purchased_keys:
                 return False
             if (issue.archive_slug, issue.year, issue.issue) in blocked:
                 return True
-            return access.get(key) is False
+            cached = access.get(key)
+            if cached is False:
+                return True
+            if cached is True:
+                return False
+            return not _probe_downloadable(issue)
+
+        def _skip_unavailable(issue: Issue, reason: str) -> None:
+            nonlocal skipped
+            skipped += 1
+            access.set(issue_key(issue), False)
+            logger.info("[SKIP] %s nicht downloadbar%s", issue.title, reason)
 
         def _download_issues(
             issues: list[Issue],
@@ -224,8 +262,16 @@ def run(
             for issue in issues:
                 _remember(issue)
                 key = issue_key(issue)
+                purchased = key in purchased_keys
                 if dry_run:
-                    status = "nicht downloadbar" if _unavailable(issue, blocked) else "downloadbar/prüfen"
+                    known_blocked = (
+                        key not in purchased_keys
+                        and (
+                            (issue.archive_slug, issue.year, issue.issue) in blocked
+                            or access.get(key) is False
+                        )
+                    )
+                    status = "nicht downloadbar" if known_blocked else "downloadbar/prüfen"
                     logger.info(
                         "[DRY] %s %s -> %s (%s)",
                         label,
@@ -238,12 +284,10 @@ def run(
                     skipped += 1
                     logger.info("[SKIP] %s", cache.describe(issue_relpath(issue)))
                     continue
-                if _unavailable(issue, blocked):
-                    skipped += 1
-                    access.set(key, False)
-                    logger.info("[SKIP] %s nicht downloadbar", issue.title)
-                    continue
                 try:
+                    if not purchased and _unavailable(issue, blocked):
+                        _skip_unavailable(issue, "")
+                        continue
                     result = download_issue(
                         session, issue, settings, cache, catalog, logger
                     )
@@ -253,11 +297,21 @@ def run(
                     else:
                         skipped += 1
                     time.sleep(settings.pause_between_downloads_sec)
-                except (DownloadError, requests.RequestException, OSError) as exc:
-                    if "Keine Berechtigung" in str(exc):
-                        skipped += 1
-                        access.set(key, False)
-                        logger.info("[SKIP] %s nicht downloadbar: %s", issue.title, exc)
+                except (DownloadError, HttpError, requests.RequestException, OSError, TimeoutError) as exc:
+                    message = str(exc)
+                    if "Keine Berechtigung" in message:
+                        _skip_unavailable(issue, f": {exc}")
+                    elif "HTTP 500" in message and not purchased:
+                        try:
+                            if not _probe_downloadable(issue):
+                                _skip_unavailable(issue, " (HTTP 500 ohne Download-Link)")
+                                continue
+                        except (HttpError, TimeoutError, OSError) as probe_exc:
+                            failed.append(f"{issue.title}: {exc}; Prüfung fehlgeschlagen: {probe_exc}")
+                            logger.error("%s", failed[-1])
+                            continue
+                        failed.append(f"{issue.title}: {exc}")
+                        logger.error("%s", failed[-1])
                     else:
                         failed.append(f"{issue.title}: {exc}")
                         logger.error("%s", failed[-1])

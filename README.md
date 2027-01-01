@@ -129,6 +129,8 @@ c't/2022/c't Jahresrückblick 2022.pdf
 
 Laufzeitdaten unter `downloads/`, `logs/` und `state/` sind gitignored.
 
+Jeder Lauf schreibt eine eigene Datei `logs/heise_dl-YYYYMMDD-HHMMSS-ffffff.log`. Es bleiben die letzten 10 Lauf-Logs erhalten, ältere werden beim Start des nächsten Laufs gelöscht.
+
 ## Module
 
 Ablage und Benachrichtigung sind austauschbar. Die Wahl steht in `config.yaml`.
@@ -182,12 +184,12 @@ Vorlagen liegen unter `ha/`:
 - Watchdog: `ha/watchdog-automation.yaml`
 
 Webhook-ID: `heise-dl-status`  
-Push-Ziel: `notify.mobile_app_oliphonepro`
+Push-Ziel: `notify.oliphonepro`
 
 Die Automation in Home Assistant anlegen, dann in `secrets/heise.env` eintragen:
 
 ```env
-HA_WEBHOOK_URL=http://homeassistant.local:8123/api/webhook/heise-dl-status
+HA_WEBHOOK_URL=http://192.168.178.8:8123/api/webhook/heise-dl-status
 ```
 
 Jeder Lauf meldet Erfolg oder Fehler. Der Watchdog meldet, wenn drei Tage kein erfolgreicher Lauf ankam.

@@ -23,12 +23,9 @@ actions:
           entity_id: input_datetime.heise_dl_letzter_erfolg
         data:
           datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
-  - action: notify.mobile_app_oliphonepro
+  - action: notify.send_message
+    target:
+      entity_id: notify.oliphonepro
     data:
       title: "{{ trigger.json.title | default('Heise Download') }}"
       message: "{{ trigger.json.message | default('Kein Meldungstext') }}"
-      data:
-        tag: heise-dl
-        group: heise-dl
-        push:
-          interruption-level: "{{ 'time-sensitive' if trigger.json.status != 'success' else 'active' }}"

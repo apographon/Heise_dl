@@ -108,7 +108,9 @@ def download_issue(
             return "downloaded"
         except (requests.RequestException, DownloadError, HttpError, OSError, TimeoutError) as exc:
             last_error = exc
-            if isinstance(exc, DownloadError) and "Keine Berechtigung" in str(exc):
+            if isinstance(exc, DownloadError) and (
+                "Keine Berechtigung" in str(exc) or "HTTP 500" in str(exc)
+            ):
                 break
             logger.warning("[RETRY] %s: %s", issue.title, exc)
             if attempt < settings.max_tries:

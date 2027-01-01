@@ -7,18 +7,15 @@ triggers:
 conditions:
   - condition: template
     value_template: >-
-      {% set last = states('input_datetime.heise_dl_letzter_erfolg') %}
-      {{ last not in ['unknown', 'unavailable', '']
-         and (now() - as_datetime(last)).total_seconds() > 3 * 24 * 3600 }}
+      {% set stamp = as_datetime(states('input_datetime.heise_dl_letzter_erfolg')) %}
+      {{ stamp is not none
+         and (now() - as_local(stamp)).total_seconds() > 3 * 24 * 3600 }}
 actions:
-  - action: notify.mobile_app_oliphonepro
+  - action: notify.send_message
+    target:
+      entity_id: notify.oliphonepro
     data:
       title: Heise Download ausgeblieben
       message: >-
         Seit {{ states('input_datetime.heise_dl_letzter_erfolg') }} kam kein erfolgreicher Lauf.
         Letzter Status: {{ states('input_text.heise_dl_letzter_status') }}
-      data:
-        tag: heise-dl-watchdog
-        group: heise-dl
-        push:
-          interruption-level: time-sensitive

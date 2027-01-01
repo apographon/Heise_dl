@@ -28,5 +28,5 @@ if [ ! -f "$PROJECT_DIR/secrets/heise.env" ]; then
   exit 1
 fi
 
-export PYTHONPATH="$PROJECT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$PROJECT_DIR/vendor:$PROJECT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 exec "$PYTHON" -m heise_dl "$@"

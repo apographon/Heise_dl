@@ -12,9 +12,10 @@ from heise_dl.archive import assign_filenames, parse_issues, parse_years
 from heise_dl.catalog import Catalog, issue_key
 from heise_dl.config import Magazine, load_settings
 from heise_dl.notifiers import create_notifiers
-from heise_dl.overview import OverviewIssue, render_overview_html
+from heise_dl.overview import OverviewIssue, page_is_downloadable, render_overview_html
 from heise_dl.purchases import parse_select_purchases, parse_shop_orders
 from heise_dl.archive import Issue
+from heise_dl.runner import prune_run_logs, setup_logger
 from heise_dl.storage import issue_filename, issue_relpath
 from heise_dl.stores import create_store
 from heise_dl.stores.local import LocalStore
@@ -201,6 +202,14 @@ class PurchaseParserTests(unittest.TestCase):
         self.assertEqual(issue_key(issues[0]), "ct/2021/6")
 
 
+class AccessProbeTests(unittest.TestCase):
+    def test_issue_page_needs_download_link(self) -> None:
+        self.assertFalse(page_is_downloadable("<html><body>c't 1/1990</body></html>"))
+        self.assertTrue(
+            page_is_downloadable('<a class="issue-download-link" href="/download">PDF</a>')
+        )
+
+
 class OverviewHtmlTests(unittest.TestCase):
     def test_tree_contains_status_badges(self) -> None:
         issue = Issue(magazine=CT, year=2026, issue=26, title="c't 26/2026")
@@ -223,6 +232,30 @@ class OverviewHtmlTests(unittest.TestCase):
         self.assertIn("heruntergeladen", html)
         self.assertIn("nicht hochgeladen", html)
         self.assertIn("<span class='badges'>", html)
+
+
+class RunLogTests(unittest.TestCase):
+    def test_keeps_one_log_per_run_and_only_ten_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            (log_dir / "heise_dl.log").write_text("alt\n", encoding="utf-8")
+            created = []
+            for index in range(12):
+                path = log_dir / f"heise_dl-20270101-1200{index:02d}-000000.log"
+                path.write_text(f"lauf {index}\n", encoding="utf-8")
+                created.append(path)
+            removed = prune_run_logs(log_dir, keep=10)
+            remaining = sorted(log_dir.glob("heise_dl-*.log"))
+            self.assertEqual(len(removed), 2)
+            self.assertEqual(len(remaining), 10)
+            self.assertEqual(remaining[0].name, created[2].name)
+            self.assertTrue((log_dir / "heise_dl.log").is_file())
+
+            logger = setup_logger(log_dir, verbose=False)
+            logger.info("neuer lauf")
+            run_logs = sorted(log_dir.glob("heise_dl-*.log"))
+            self.assertEqual(len(run_logs), 10)
+            self.assertTrue(any("neuer lauf" in path.read_text(encoding="utf-8") for path in run_logs))
 
 
 class NotifyFactoryTests(unittest.TestCase):
